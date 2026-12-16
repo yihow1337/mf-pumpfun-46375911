@@ -10,9 +10,11 @@
 //      that is sold again as soon as it fills costs only the fees (about 0.0005 SOL). The bot makes
 //      such trips on aged, quiet coins until enough coins hold one.
 //   2. Dip rebound. Momentum buying loses heavily on this market (coins that pump mostly dump), and
-//      most dips keep falling. The one pocket that paid its fees in every quarter of the dev window
-//      is a moderate dip (10-30% under the 30-slot high) on a curve that already holds a lot of real
-//      SOL, sold on a quick +8% rebound, a -10% stop, or after 100 slots.
+//      most dips keep falling. The one pocket that came close to paying its fees on the dev window is
+//      a moderate dip (12-35% under the 30-slot high) that is already being bought back, on a curve
+//      holding at least 50 real SOL, sold on a quick +8% rebound, a -10% stop, or after 100 slots.
+//      Rebuilt copies of the dev window show that pocket is not dependable, so its stake is kept
+//      small (0.15 SOL a trade).
 
 import { createInterface } from 'node:readline';
 
@@ -29,14 +31,15 @@ const CFG = {
   tripMaxOpen: 2,
   tripBuySlippageBps: 500,
   // dip rebound
-  dipMinRealSol: 30,
-  dipDropMin: 0.1,
-  dipDropMax: 0.3,
+  dipMinRealSol: 50,
+  dipDropMin: 0.12,
+  dipDropMax: 0.35,
+  dipLastMustBeBuy: true,
   dipWindowSlots: 30,
   dipTakeProfit: 0.08,
   dipStopLoss: 0.1,
   dipHoldSlots: 100,
-  dipStakeLamports: 400_000_000n,
+  dipStakeLamports: 150_000_000n,
   dipMinAgeSlots: 20,
   dipCooldownSlots: 300,
   dipMaxOpen: 3,
@@ -58,6 +61,8 @@ interface Coin {
   realSol: number;
   realLamports: bigint;
   lastTradeSlot: number;
+  /** Whether the coin's latest trade was a buy. */
+  lastIsBuy: boolean;
   /** [slot, vq] of the last trade of each recent slot, oldest first. */
   recent: [number, number][];
   mode: Mode;
@@ -109,6 +114,7 @@ function applyEvent(e: any, slot: number): void {
       realSol: 0,
       realLamports: 0n,
       lastTradeSlot: slot,
+      lastIsBuy: false,
       recent: [],
       mode: 'idle',
       leg: null,
@@ -131,6 +137,7 @@ function applyEvent(e: any, slot: number): void {
   c.realLamports = BigInt(e.real_quote_reserves);
   c.realSol = Number(c.realLamports) / LAMPORTS;
   c.lastTradeSlot = slot;
+  c.lastIsBuy = e.is_buy === true;
   const tail = c.recent[c.recent.length - 1];
   if (tail !== undefined && tail[0] === slot) tail[1] = c.vq;
   else c.recent.push([slot, c.vq]);
@@ -240,6 +247,7 @@ function onBatch(batch: any): OrderOut[] {
     if (c === undefined || c.mode !== 'idle' || c.complete) continue;
     if (committed >= maxOpen || dipOpen >= CFG.dipMaxOpen || orders.length >= maxOrders) break;
     if (slot < c.cooldownUntil || slot - c.created < CFG.dipMinAgeSlots || c.realSol < CFG.dipMinRealSol) continue;
+    if (CFG.dipLastMustBeBuy && !c.lastIsBuy) continue;
     const drop = dropFromHigh(c);
     if (drop < CFG.dipDropMin || drop > CFG.dipDropMax) continue;
     const cap = buyCap(c);
